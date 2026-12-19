@@ -41,9 +41,7 @@
         "pair_whitelist": [
             "SOL/USD",
             "ETH/USD",
-            "JUP/USD",
-            "JTO/USD",
-            "RAY/USD"
+            "JTO/USD"
         ],
         "pair_blacklist": []
     },
