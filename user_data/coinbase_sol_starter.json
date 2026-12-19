@@ -40,11 +40,9 @@
         "ccxt_async_config": {},
         "pair_whitelist": [
             "SOL/USD",
+            "ETH/USD",
             "JUP/USD",
-            "BONK/USD",
-            "WIF/USD",
             "JTO/USD",
-            "PYTH/USD",
             "RAY/USD"
         ],
         "pair_blacklist": []
