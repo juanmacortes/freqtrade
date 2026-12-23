@@ -124,6 +124,8 @@ docker-compose-*.yml
 
 # Solana starter (Coinbase, $5 dry run)
 !user_data/coinbase_sol_starter.json
+!user_data/coinbase_dip_topup.json
 !user_data/strategies/
 user_data/strategies/*
 !user_data/strategies/SolanaStarter.py
+!user_data/strategies/DipTopUp.py
