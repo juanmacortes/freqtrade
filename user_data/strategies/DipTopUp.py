@@ -17,8 +17,11 @@ result by the "Top-ups" line in the log, not by freqtrade's profit on the whole 
 The top-up is set in the config:
     "topup": {"usd": 5, "days": ["mon", "tue", "wed", "thu", "fri"], "start_date": "2026-12-23"}
 
+`max_usd` caps what is ever paid in per coin, so it is also the most that can be lost. It is
+required for live trading. Profit from sales is reinvested on top of it.
+
 Backtests since June 2021 made about as much as a savings account, and lost 68% on SOL in
-2022. This is for dry runs, not a tested money maker.
+2022. This is not a tested money maker.
 """
 
 import logging
@@ -26,6 +29,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from pandas import DataFrame
 
+from freqtrade.enums import RunMode
 from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy
 
@@ -88,6 +92,10 @@ class DipTopUp(IStrategy):
         self.topup_usd = float(topup.get("usd", 5))
         self.topup_days = {WEEKDAYS.index(day) for day in topup.get("days", WEEKDAYS[:5])}
         self.start_date = date.fromisoformat(topup["start_date"])
+        max_usd = topup.get("max_usd")
+        if self.config.get("runmode") == RunMode.LIVE and not max_usd:
+            raise ValueError('DipTopUp needs "max_usd" under "topup" to trade with real money')
+        self.max_usd = float(max_usd) if max_usd else float("inf")
         self._logged: dict[str, date] = {}
 
     # --- Signals -----------------------------------------------------------------
@@ -109,13 +117,15 @@ class DipTopUp(IStrategy):
     # --- Budget ------------------------------------------------------------------
 
     def paid_in(self, now: datetime) -> float:
-        return self.topup_usd * topups_paid(self.start_date, now.date(), self.topup_days)
+        topups = topups_paid(self.start_date, now.date(), self.topup_days)
+        return min(self.topup_usd * topups, self.max_usd)
 
     def budget_cash(self, pair: str, now: datetime) -> float:
-        """Top-ups so far, plus closed profit, minus what is invested now."""
-        closed = Trade.get_trades_proxy(pair=pair, is_open=False)
+        """Top-ups so far, plus realized profit, minus what is invested now."""
+        # realized_profit also covers sales that filled only partly.
+        profit = sum(t.realized_profit or 0.0 for t in Trade.get_trades_proxy(pair=pair))
         invested = sum(t.open_trade_value for t in Trade.get_trades_proxy(pair=pair, is_open=True))
-        return self.paid_in(now) + sum(t.close_profit_abs or 0.0 for t in closed) - invested
+        return self.paid_in(now) + profit - invested
 
     def bought_since_topup(self, pair: str, now: datetime) -> bool:
         topup = last_topup(now.date(), self.topup_days)

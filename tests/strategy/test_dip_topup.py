@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from pandas import DataFrame
 
+from freqtrade.enums import RunMode
 from freqtrade.resolvers import StrategyResolver
 
 
@@ -50,7 +51,7 @@ def make_trade(bought: datetime, *, value=5.0, amount=0.05, is_open=True, profit
         orders=[order],
         open_trade_value=value,
         amount=amount,
-        close_profit_abs=profit,
+        realized_profit=profit,
     )
 
 
@@ -68,6 +69,19 @@ def make_trade(bought: datetime, *, value=5.0, amount=0.05, is_open=True, profit
 def test_paid_in(strategy, today, expected):
     now = datetime(today.year, today.month, today.day, 12, tzinfo=UTC)
     assert strategy.paid_in(now) == 5 * expected
+
+
+def test_max_usd_caps_what_is_paid_in(strategy):
+    strategy.config["topup"]["max_usd"] = 25
+    strategy.bot_start()
+    assert strategy.paid_in(datetime(2026, 12, 28, tzinfo=UTC)) == 20
+    assert strategy.paid_in(datetime(2027, 6, 1, tzinfo=UTC)) == 25
+
+
+def test_live_needs_max_usd(strategy):
+    strategy.config["runmode"] = RunMode.LIVE
+    with pytest.raises(ValueError, match="max_usd"):
+        strategy.bot_start()
 
 
 @pytest.mark.parametrize(
