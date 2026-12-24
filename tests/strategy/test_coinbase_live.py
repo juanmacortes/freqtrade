@@ -49,6 +49,7 @@ def test_shipped_config_cannot_start_without_a_date():
         (lambda c: c.update(dry_run=True), "dry_run"),
         (lambda c: c["topup"].pop("max_usd"), "max_usd is missing"),
         (lambda c: c.update(available_capital=100), "available_capital"),
+        (lambda c: c["topup"].pop("stop_loss"), "stop_loss"),
         (lambda c: c["exchange"]["pair_whitelist"].append("ETH/USD"), "one coin"),
     ],
 )

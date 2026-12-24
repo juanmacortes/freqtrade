@@ -58,6 +58,8 @@ def check_config(config: dict) -> None:
         raise CheckFailed("max_usd is missing from the live config")
     if config.get("available_capital") != topup["max_usd"]:
         raise CheckFailed("available_capital must equal max_usd")
+    if not 0 < topup.get("stop_loss", 0) < 1:
+        raise CheckFailed("stop_loss is missing from the live config")
     if len(config["exchange"]["pair_whitelist"]) != 1:
         raise CheckFailed("The spending cap is per coin, so the live config must have one coin")
     try:
@@ -161,7 +163,8 @@ def start() -> None:
     topup = config["topup"]
     print(
         f"\nThis trades REAL money: ${topup['usd']:g} per top-up, at most "
-        f"${topup['max_usd']:g} paid in, from {topup['start_date']}. You could lose all of it."
+        f"${topup['max_usd']:g} paid in, from {topup['start_date']}. You could lose all of it.\n"
+        f"It sells at +15%, or {topup['stop_loss']:.0%} below your average price."
     )
     if input("Type REAL MONEY to start: ").strip() != "REAL MONEY":
         raise CheckFailed("Not confirmed, so nothing was started")

@@ -5,6 +5,9 @@
     "topup": {
         "usd": 5,
         "max_usd": 25,
+        "stop_loss": 0.5,
+        "stop_wait_days": 30,
+        "test_sale_usd": 2.5,
         "days": ["mon", "tue", "wed", "thu", "fri"],
         "start_date": "SET_ON_START_DAY"
     },

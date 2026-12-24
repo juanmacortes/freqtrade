@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -52,6 +52,7 @@ def make_trade(bought: datetime, *, value=5.0, amount=0.05, is_open=True, profit
         open_trade_value=value,
         amount=amount,
         realized_profit=profit,
+        exit_reason=None,
     )
 
 
@@ -121,3 +122,35 @@ def test_sells_at_15_percent_over_cost(mocker, strategy, close, expected):
     set_state(mocker, strategy, close=close)
     trade = make_trade(TUESDAY)  # 0.05 coins for $5 = $100 each, fees included
     assert strategy.custom_exit("SOL/USD", trade, TUESDAY, close, 0.0) == expected
+
+
+@pytest.mark.parametrize("days,buys", [(29, False), (30, True)])
+def test_waits_after_a_stop(mocker, strategy, days, buys):
+    strategy.config["topup"]["stop_wait_days"] = 30
+    strategy.bot_start()
+    trade = make_trade(datetime(2026, 11, 1, tzinfo=UTC), is_open=False, profit=0.0)
+    trade.exit_reason = "stop_loss_avg"
+    trade.close_date_utc = TUESDAY - timedelta(days=days)
+    set_state(mocker, strategy, trades=[trade])
+    assert (strategy.stake_due("SOL/USD", TUESDAY)[0] > 0) == buys
+
+
+def test_one_test_sale_after_second_buy(mocker, strategy):
+    strategy.config["topup"]["test_sale_usd"] = 2.5
+    strategy.bot_start()
+    trade = make_trade(TUESDAY)
+    trade.exit_side, trade.stake_amount, trade.nr_of_successful_entries = "sell", 4.94, 1
+    set_state(mocker, strategy, trades=[trade])
+    assert not strategy.test_sale_due(trade)
+    trade.stake_amount, trade.nr_of_successful_entries = 9.88, 2
+    assert strategy.test_sale_due(trade)
+    trade.orders.append(SimpleNamespace(ft_order_side="sell", ft_is_open=False, safe_filled=0.04))
+    assert not strategy.test_sale_due(trade)
+
+
+@pytest.mark.parametrize("rate,expected", [(50.1, None), (49.9, "stop_loss_avg")])
+def test_stop_is_measured_from_average_cost(mocker, strategy, rate, expected):
+    strategy.config["topup"]["stop_loss"] = 0.5
+    strategy.bot_start()
+    set_state(mocker, strategy, close=60.0)
+    assert strategy.custom_exit("SOL/USD", make_trade(TUESDAY), TUESDAY, rate, -0.5) == expected
