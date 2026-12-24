@@ -19,6 +19,9 @@ result by the "Top-ups" line in the log, not by freqtrade's profit on the whole 
 The top-up is set in the config:
     "topup": {"usd": 5, "days": ["mon", "tue", "wed", "thu", "fri"], "start_date": "2026-12-23"}
 
+`sell_gain` (0.15) changes the sale target. With `"buy_dips": false` every buy is one top-up,
+whatever the price, and money from a sale stays in cash instead of buying more.
+
 `max_usd` caps what is ever paid in per coin, so it is also the most that can be lost. It is
 required for live trading. Profit from sales is reinvested on top of it.
 
@@ -103,6 +106,9 @@ class DipTopUp(IStrategy):
         if self.config.get("runmode") == RunMode.LIVE and not max_usd:
             raise ValueError('DipTopUp needs "max_usd" under "topup" to trade with real money')
         self.max_usd = float(max_usd) if max_usd else float("inf")
+        self.sell_gain = float(topup.get("sell_gain", self.sell_gain))
+        if not topup.get("buy_dips", True):
+            self.tiers = ((0.0, 1.0),)
         self.stop_loss = topup.get("stop_loss")
         self.stop_wait = timedelta(days=topup.get("stop_wait_days", 0))
         self.test_sale_usd = float(topup.get("test_sale_usd", 0))
@@ -237,7 +243,7 @@ class DipTopUp(IStrategy):
         stake, drop = self.stake_due(trade.pair, current_time)
         if not stake or stake < (min_stake or 0.0):
             return None
-        return stake, f"dip_{drop:.0%}"
+        return stake, f"dip_{drop:.0%}" if len(self.tiers) > 1 else "topup"
 
     def custom_exit(
         self,
@@ -250,7 +256,7 @@ class DipTopUp(IStrategy):
     ) -> str | bool | None:
         if self._stop_reached(trade, current_rate):
             return STOP_REASON
-        return "up_15pct" if self._target_reached(trade) else None
+        return f"up_{self.sell_gain * 100:.0f}pct" if self._target_reached(trade) else None
 
     def custom_exit_price(
         self,

@@ -126,6 +126,7 @@ docker-compose-*.yml
 !user_data/coinbase_sol_starter.json
 !user_data/coinbase_dip_topup.json
 !user_data/coinbase_dip_topup_live.json
+!user_data/coinbase_flat_topup_35.json
 !user_data/coinbase_live.py
 !user_data/strategies/
 user_data/strategies/*

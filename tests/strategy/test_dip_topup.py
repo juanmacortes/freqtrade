@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from pandas import DataFrame
 
+from freqtrade.configuration.load_config import load_from_files
 from freqtrade.enums import RunMode
 from freqtrade.resolvers import StrategyResolver
 
@@ -154,3 +155,33 @@ def test_stop_is_measured_from_average_cost(mocker, strategy, rate, expected):
     strategy.bot_start()
     set_state(mocker, strategy, close=60.0)
     assert strategy.custom_exit("SOL/USD", make_trade(TUESDAY), TUESDAY, rate, -0.5) == expected
+
+
+@pytest.mark.parametrize("close,expected", [(134.9, None), (135.1, "up_35pct")])
+def test_flat_topup_with_higher_target(mocker, strategy, close, expected):
+    strategy.config["topup"] |= {"buy_dips": False, "sell_gain": 0.35}
+    strategy.bot_start()
+    trade = make_trade(TUESDAY - timedelta(days=1), value=5.0, amount=0.05)
+    set_state(mocker, strategy, drop=0.6, close=close, trades=[trade])
+
+    stake, _ = strategy.stake_due("SOL/USD", TUESDAY)
+
+    assert stake * 1.012 == pytest.approx(5)
+    assert strategy.custom_exit("SOL/USD", trade, TUESDAY, close, 0.1) == expected
+
+
+def test_flat_35_config_is_fake_money_only():
+    path = Path(__file__).parents[2] / "user_data/coinbase_flat_topup_35.json"
+    config = load_from_files([str(path)])
+
+    assert config["dry_run"] is True
+    assert config["exchange"]["key"] == config["exchange"]["secret"] == ""
+    assert config["topup"] == {
+        "usd": 5,
+        "days": WEEKDAYS,
+        "start_date": "2026-12-24",
+        "buy_dips": False,
+        "sell_gain": 0.35,
+        "stop_loss": 0.5,
+        "stop_wait_days": 30,
+    }
