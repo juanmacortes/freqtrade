@@ -13,7 +13,7 @@
     },
     "trading_mode": "spot",
     "max_open_trades": 1,
-    "stake_currency": "USD",
+    "stake_currency": "USDC",
     "stake_amount": 5,
     "available_capital": 25,
     "fiat_display_currency": "USD",
@@ -55,7 +55,7 @@
         },
         "ccxt_async_config": {},
         "pair_whitelist": [
-            "SOL/USD"
+            "SOL/USDC"
         ],
         "pair_blacklist": []
     },
