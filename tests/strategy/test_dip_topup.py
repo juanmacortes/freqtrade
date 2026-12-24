@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 from pandas import DataFrame
 
+from freqtrade.configuration.load_config import load_from_files
+from freqtrade.enums import RunMode
 from freqtrade.resolvers import StrategyResolver
 
 
@@ -50,7 +52,8 @@ def make_trade(bought: datetime, *, value=5.0, amount=0.05, is_open=True, profit
         orders=[order],
         open_trade_value=value,
         amount=amount,
-        close_profit_abs=profit,
+        realized_profit=profit,
+        exit_reason=None,
     )
 
 
@@ -68,6 +71,19 @@ def make_trade(bought: datetime, *, value=5.0, amount=0.05, is_open=True, profit
 def test_paid_in(strategy, today, expected):
     now = datetime(today.year, today.month, today.day, 12, tzinfo=UTC)
     assert strategy.paid_in(now) == 5 * expected
+
+
+def test_max_usd_caps_what_is_paid_in(strategy):
+    strategy.config["topup"]["max_usd"] = 25
+    strategy.bot_start()
+    assert strategy.paid_in(datetime(2026, 12, 28, tzinfo=UTC)) == 20
+    assert strategy.paid_in(datetime(2027, 6, 1, tzinfo=UTC)) == 25
+
+
+def test_live_needs_max_usd(strategy):
+    strategy.config["runmode"] = RunMode.LIVE
+    with pytest.raises(ValueError, match="max_usd"):
+        strategy.bot_start()
 
 
 @pytest.mark.parametrize(
@@ -107,3 +123,65 @@ def test_sells_at_15_percent_over_cost(mocker, strategy, close, expected):
     set_state(mocker, strategy, close=close)
     trade = make_trade(TUESDAY)  # 0.05 coins for $5 = $100 each, fees included
     assert strategy.custom_exit("SOL/USD", trade, TUESDAY, close, 0.0) == expected
+
+
+@pytest.mark.parametrize("days,buys", [(29, False), (30, True)])
+def test_waits_after_a_stop(mocker, strategy, days, buys):
+    strategy.config["topup"]["stop_wait_days"] = 30
+    strategy.bot_start()
+    trade = make_trade(datetime(2026, 11, 1, tzinfo=UTC), is_open=False, profit=0.0)
+    trade.exit_reason = "stop_loss_avg"
+    trade.close_date_utc = TUESDAY - timedelta(days=days)
+    set_state(mocker, strategy, trades=[trade])
+    assert (strategy.stake_due("SOL/USD", TUESDAY)[0] > 0) == buys
+
+
+def test_one_test_sale_after_second_buy(mocker, strategy):
+    strategy.config["topup"]["test_sale_usd"] = 2.5
+    strategy.bot_start()
+    trade = make_trade(TUESDAY)
+    trade.exit_side, trade.stake_amount, trade.nr_of_successful_entries = "sell", 4.94, 1
+    set_state(mocker, strategy, trades=[trade])
+    assert not strategy.test_sale_due(trade)
+    trade.stake_amount, trade.nr_of_successful_entries = 9.88, 2
+    assert strategy.test_sale_due(trade)
+    trade.orders.append(SimpleNamespace(ft_order_side="sell", ft_is_open=False, safe_filled=0.04))
+    assert not strategy.test_sale_due(trade)
+
+
+@pytest.mark.parametrize("rate,expected", [(50.1, None), (49.9, "stop_loss_avg")])
+def test_stop_is_measured_from_average_cost(mocker, strategy, rate, expected):
+    strategy.config["topup"]["stop_loss"] = 0.5
+    strategy.bot_start()
+    set_state(mocker, strategy, close=60.0)
+    assert strategy.custom_exit("SOL/USD", make_trade(TUESDAY), TUESDAY, rate, -0.5) == expected
+
+
+@pytest.mark.parametrize("close,expected", [(134.9, None), (135.1, "up_35pct")])
+def test_flat_topup_with_higher_target(mocker, strategy, close, expected):
+    strategy.config["topup"] |= {"buy_dips": False, "sell_gain": 0.35}
+    strategy.bot_start()
+    trade = make_trade(TUESDAY - timedelta(days=1), value=5.0, amount=0.05)
+    set_state(mocker, strategy, drop=0.6, close=close, trades=[trade])
+
+    stake, _ = strategy.stake_due("SOL/USD", TUESDAY)
+
+    assert stake * 1.012 == pytest.approx(5)
+    assert strategy.custom_exit("SOL/USD", trade, TUESDAY, close, 0.1) == expected
+
+
+def test_flat_35_config_is_fake_money_only():
+    path = Path(__file__).parents[2] / "user_data/coinbase_flat_topup_35.json"
+    config = load_from_files([str(path)])
+
+    assert config["dry_run"] is True
+    assert config["exchange"]["key"] == config["exchange"]["secret"] == ""
+    assert config["topup"] == {
+        "usd": 5,
+        "days": WEEKDAYS,
+        "start_date": "2026-12-24",
+        "buy_dips": False,
+        "sell_gain": 0.35,
+        "stop_loss": 0.5,
+        "stop_wait_days": 30,
+    }

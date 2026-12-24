@@ -1,0 +1,15 @@
+{
+    "$schema": "https://schema.freqtrade.io/schema.json",
+    "add_config_files": [
+        "coinbase_dip_topup.json"
+    ],
+    "bot_name": "flat-topup-35",
+    "topup": {
+        "start_date": "2026-12-24",
+        "buy_dips": false,
+        "sell_gain": 0.35,
+        "stop_loss": 0.5,
+        "stop_wait_days": 30
+    },
+    "db_url": "sqlite:///tradesv3.flat_topup_35.dryrun.sqlite"
+}

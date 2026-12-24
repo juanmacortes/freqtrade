@@ -8,7 +8,9 @@ Daily candles, long only, spot. Each coin in the whitelist has its own budget:
     limited to the cash that is left in the budget.
   - Sell all once a daily close is 15% above the average cost, fees included.
     The money goes back into the budget.
-  - No stoploss: a coin that keeps falling is held, so losses can be large.
+  - No stop-loss by default: a coin that keeps falling is held, so losses can be large.
+    `stop_loss` under `topup` (0.5 = 50%) sells everything that far below the average cost,
+    checked all day, and `stop_wait_days` is how long to wait before buying again.
 
 Freqtrade has no recurring deposits. The wallet therefore has to hold the future top-ups
 from the start, and this strategy only spends what has been "paid in" so far. Judge the
@@ -17,8 +19,17 @@ result by the "Top-ups" line in the log, not by freqtrade's profit on the whole 
 The top-up is set in the config:
     "topup": {"usd": 5, "days": ["mon", "tue", "wed", "thu", "fri"], "start_date": "2026-12-23"}
 
+`sell_gain` (0.15) changes the sale target. With `"buy_dips": false` every buy is one top-up,
+whatever the price, and money from a sale stays in cash instead of buying more.
+
+`max_usd` caps what is ever paid in per coin, so it is also the most that can be lost. It is
+required for live trading. Profit from sales is reinvested on top of it.
+
+`test_sale_usd` sells that much once, shortly after the second buy, to prove early on that
+real sales work. The money goes back into the budget.
+
 Backtests since June 2021 made about as much as a savings account, and lost 68% on SOL in
-2022. This is for dry runs, not a tested money maker.
+2022. This is not a tested money maker.
 """
 
 import logging
@@ -26,6 +37,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from pandas import DataFrame
 
+from freqtrade.enums import RunMode
 from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy
 
@@ -33,6 +45,7 @@ from freqtrade.strategy import IStrategy
 logger = logging.getLogger(__name__)
 
 
+STOP_REASON = "stop_loss_avg"
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -59,7 +72,8 @@ class DipTopUp(IStrategy):
     process_only_new_candles = True
     startup_candle_count = 90
 
-    # Exits come only from custom_exit.
+    # Exits come only from custom_exit. Freqtrade's own stoploss is not used for the stop:
+    # with repeated buys it moves up as the price falls and sells far too early.
     minimal_roi = {}
     stoploss = -0.99
     use_exit_signal = True
@@ -88,6 +102,16 @@ class DipTopUp(IStrategy):
         self.topup_usd = float(topup.get("usd", 5))
         self.topup_days = {WEEKDAYS.index(day) for day in topup.get("days", WEEKDAYS[:5])}
         self.start_date = date.fromisoformat(topup["start_date"])
+        max_usd = topup.get("max_usd")
+        if self.config.get("runmode") == RunMode.LIVE and not max_usd:
+            raise ValueError('DipTopUp needs "max_usd" under "topup" to trade with real money')
+        self.max_usd = float(max_usd) if max_usd else float("inf")
+        self.sell_gain = float(topup.get("sell_gain", self.sell_gain))
+        if not topup.get("buy_dips", True):
+            self.tiers = ((0.0, 1.0),)
+        self.stop_loss = topup.get("stop_loss")
+        self.stop_wait = timedelta(days=topup.get("stop_wait_days", 0))
+        self.test_sale_usd = float(topup.get("test_sale_usd", 0))
         self._logged: dict[str, date] = {}
 
     # --- Signals -----------------------------------------------------------------
@@ -109,13 +133,15 @@ class DipTopUp(IStrategy):
     # --- Budget ------------------------------------------------------------------
 
     def paid_in(self, now: datetime) -> float:
-        return self.topup_usd * topups_paid(self.start_date, now.date(), self.topup_days)
+        topups = topups_paid(self.start_date, now.date(), self.topup_days)
+        return min(self.topup_usd * topups, self.max_usd)
 
     def budget_cash(self, pair: str, now: datetime) -> float:
-        """Top-ups so far, plus closed profit, minus what is invested now."""
-        closed = Trade.get_trades_proxy(pair=pair, is_open=False)
+        """Top-ups so far, plus realized profit, minus what is invested now."""
+        # realized_profit also covers sales that filled only partly.
+        profit = sum(t.realized_profit or 0.0 for t in Trade.get_trades_proxy(pair=pair))
         invested = sum(t.open_trade_value for t in Trade.get_trades_proxy(pair=pair, is_open=True))
-        return self.paid_in(now) + sum(t.close_profit_abs or 0.0 for t in closed) - invested
+        return self.paid_in(now) + profit - invested
 
     def bought_since_topup(self, pair: str, now: datetime) -> bool:
         topup = last_topup(now.date(), self.topup_days)
@@ -126,10 +152,32 @@ class DipTopUp(IStrategy):
             if order.ft_order_side == trade.entry_side and (order.ft_is_open or order.safe_filled)
         )
 
+    def waiting_after_stop(self, pair: str, now: datetime) -> bool:
+        return any(
+            trade.exit_reason == STOP_REASON and now - trade.close_date_utc < self.stop_wait
+            for trade in Trade.get_trades_proxy(pair=pair, is_open=False)
+        )
+
+    def test_sale_due(self, trade: Trade) -> bool:
+        """One small sale, once a second buy has filled and enough is left to sell later."""
+        if not self.test_sale_usd or trade.nr_of_successful_entries < 2:
+            return False
+        if trade.stake_amount < 3 * self.test_sale_usd:
+            return False
+        return not any(
+            order.ft_order_side == trade.exit_side and (order.ft_is_open or order.safe_filled)
+            for past in Trade.get_trades_proxy(pair=trade.pair)
+            for order in past.orders
+        )
+
     def stake_due(self, pair: str, now: datetime) -> tuple[float, float]:
         """Stake to buy now (0 if none is due) and the drop that sized it."""
         candle = self._last_candle(pair)
-        if candle is None or self.bought_since_topup(pair, now):
+        if (
+            candle is None
+            or self.bought_since_topup(pair, now)
+            or self.waiting_after_stop(pair, now)
+        ):
             return 0.0, 0.0
         multiple = next(m for drop, m in reversed(self.tiers) if candle["drop"] >= drop)
         spend = min(self.topup_usd * multiple, self.budget_cash(pair, now))
@@ -145,6 +193,11 @@ class DipTopUp(IStrategy):
             return False
         # open_trade_value includes the entry fees.
         return candle["close"] * trade.amount >= trade.open_trade_value * (1 + self.sell_gain)
+
+    def _stop_reached(self, trade: Trade, rate: float) -> bool:
+        if not self.stop_loss or not trade.amount:
+            return False
+        return rate * trade.amount <= trade.open_trade_value * (1 - self.stop_loss)
 
     # --- Orders ------------------------------------------------------------------
 
@@ -179,12 +232,18 @@ class DipTopUp(IStrategy):
         current_exit_profit: float,
         **kwargs,
     ) -> float | tuple[float | None, str | None] | None:
-        if trade.has_open_orders or self._target_reached(trade):
+        if (
+            trade.has_open_orders
+            or self._target_reached(trade)
+            or self._stop_reached(trade, current_exit_rate)
+        ):
             return None
+        if self.test_sale_due(trade):
+            return -self.test_sale_usd, "test_sale"
         stake, drop = self.stake_due(trade.pair, current_time)
         if not stake or stake < (min_stake or 0.0):
             return None
-        return stake, f"dip_{drop:.0%}"
+        return stake, f"dip_{drop:.0%}" if len(self.tiers) > 1 else "topup"
 
     def custom_exit(
         self,
@@ -195,7 +254,22 @@ class DipTopUp(IStrategy):
         current_profit: float,
         **kwargs,
     ) -> str | bool | None:
-        return "up_15pct" if self._target_reached(trade) else None
+        if self._stop_reached(trade, current_rate):
+            return STOP_REASON
+        return f"up_{self.sell_gain * 100:.0f}pct" if self._target_reached(trade) else None
+
+    def custom_exit_price(
+        self,
+        pair: str,
+        trade: Trade,
+        current_time: datetime,
+        proposed_rate: float,
+        current_profit: float,
+        exit_tag: str | None,
+        **kwargs,
+    ) -> float:
+        # A stop should fill right away: a limit below the market sells at the best bids.
+        return proposed_rate * 0.98 if exit_tag == STOP_REASON else proposed_rate
 
     # --- Reporting ---------------------------------------------------------------
 
