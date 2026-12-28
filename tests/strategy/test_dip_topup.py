@@ -185,3 +185,23 @@ def test_flat_35_config_is_fake_money_only():
         "stop_loss": 0.5,
         "stop_wait_days": 30,
     }
+
+
+@pytest.mark.parametrize("today,spend", [(TUESDAY, 1.5), (TUESDAY - timedelta(days=7), 0.0)])
+def test_small_first_buy_is_raised_to_the_minimum(mocker, strategy, today, spend):
+    # Half of a $2.50 top-up is below the minimum; before the start there is no budget at all.
+    strategy.config["topup"]["usd"] = 2.5
+    strategy.bot_start()
+    set_state(mocker, strategy, drop=0.05)
+    stake = strategy.custom_stake_amount("ETH/USD", today, 100, 5, 1.5, 1500, 1, None, "long")
+    assert stake == pytest.approx(spend)
+
+
+def test_sol_eth_config_splits_the_money_and_is_fake():
+    path = Path(__file__).parents[2] / "user_data/coinbase_sol_eth_topup.json"
+    config = load_from_files([str(path)])
+    pairs = config["exchange"]["pair_whitelist"]
+    assert config["dry_run"] is True
+    assert pairs == ["SOL/USD", "ETH/USD"]
+    assert config["topup"]["usd"] * len(pairs) == 5
+    assert config["max_open_trades"] == len(pairs)
