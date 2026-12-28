@@ -215,8 +215,12 @@ class DipTopUp(IStrategy):
         **kwargs,
     ) -> float:
         stake, _ = self.stake_due(pair, current_time)
-        # Freqtrade would raise a slightly small stake to the minimum and overspend the budget.
-        return 0.0 if stake < (min_stake or 0.0) else stake
+        if not stake or stake >= (min_stake or 0.0):
+            return stake
+        # Freqtrade asks about $1.50 for a first buy. With a small top-up, half of it is less
+        # than that: buy the minimum, but only if the budget can pay for it.
+        budget = self.budget_cash(pair, current_time) / (1 + self.fee_reserve)
+        return min_stake if min_stake <= budget else 0.0
 
     def adjust_trade_position(
         self,
